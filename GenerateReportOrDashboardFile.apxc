@@ -1,0 +1,102 @@
+public with sharing class GenerateReportOrDashboardFile {
+    @InvocableMethod(label='Generate Report/Dashboard File' description='Generates a CSV for Reports or PNG for Dashboards and stores as a ContentDocument.')
+    public static void generateFiles(List<InputWrapper> inputRequests) {
+        List<ContentVersion> contentVersions = new List<ContentVersion>();
+        List<ContentDocumentLink> contentLinks = new List<ContentDocumentLink>();
+
+        for (InputWrapper request : inputRequests) {
+            Id recordId = request.recordId;
+            String type = request.type;
+            Id subscriptionId = request.subscriptionId;
+
+            // Determine the file name
+            String fileName = !String.isEmpty(request.fileName) 
+                ? request.fileName.replaceAll('[^a-zA-Z0-9_.]', '_') 
+                : (type == 'Report' ? 'Report_' + recordId + '.csv' : 'Dashboard_' + recordId + '.png');
+
+            if (type == 'Report') {
+                Blob csvData = generateCSV(recordId);
+                ContentVersion contentVersion = createContentVersion(csvData, fileName);
+                contentVersions.add(contentVersion);
+            } else if (type == 'Dashboard') {
+                Blob dashboardImage = generateDashboardImage(recordId);
+                ContentVersion contentVersion = createContentVersion(dashboardImage, fileName);
+                contentVersions.add(contentVersion);
+            }
+        }
+
+        if (!contentVersions.isEmpty()) {
+            insert contentVersions;
+            List<ContentDocument> documents = [SELECT Id FROM ContentDocument WHERE Id IN (SELECT ContentDocumentId FROM ContentVersion WHERE Id IN :contentVersions)];
+
+            for (ContentDocument doc : documents) {
+                contentLinks.add(new ContentDocumentLink(
+                    LinkedEntityId = inputRequests[0].subscriptionId, 
+                    ContentDocumentId = doc.Id, 
+                    ShareType = 'V'
+                ));
+            }
+            insert contentLinks;
+        }
+    }
+
+    // Generate CSV file from Report
+    private static Blob generateCSV(Id reportId) {
+        Reports.ReportResults results = Reports.ReportManager.runReport(reportId, true);
+        List<String> csvRows = new List<String>();
+
+        // Extract column headers
+        List<String> headers = results.getReportMetadata().getDetailColumns();
+        csvRows.add(String.join(headers, ','));
+
+        // Extract data rows
+        for (String factKey : results.getFactMap().keySet()) {
+            Reports.ReportFact fact = results.getFactMap().get(factKey);
+            if (fact != null) {
+                List<String> rowValues = new List<String>();
+
+                for (Integer i = 0; i < headers.size(); i++) {
+                    // Extract data safely
+                    Reports.SummaryValue summaryValue = (fact.getAggregates().size() > i) ? fact.getAggregates()[i] : null;
+                    String value = (summaryValue != null) ? '"' + summaryValue.getLabel().replaceAll('"', '""') + '"' : '""';
+                    rowValues.add(value);
+                }
+                csvRows.add(String.join(rowValues, ','));
+            }
+        }
+
+        return Blob.valueOf(String.join(csvRows, '\n'));
+    }
+
+    // Generate Dashboard Image (Placeholder - No direct API support)
+    private static Blob generateDashboardImage(Id dashboardId) {
+        String baseURL = System.Url.getOrgDomainUrl().toExternalForm();
+        String dashboardUrl = baseURL + '/lightning/r/Dashboard/' + dashboardId + '/view';
+
+        // Placeholder: No official API for dashboard screenshots
+        return Blob.valueOf('Dashboard image placeholder');
+    }
+
+    // Helper method to create ContentVersion (REMOVED FileType)
+    private static ContentVersion createContentVersion(Blob fileData, String fileName) {
+        return new ContentVersion(
+            Title = fileName,
+            PathOnClient = '/' + fileName,
+            VersionData = fileData
+        );
+    }
+
+    public class InputWrapper {
+        @InvocableVariable(label='Record ID' required=true)
+        public Id recordId;
+        
+        @InvocableVariable(label='Type' required=true)
+        public String type; // 'Report' or 'Dashboard'
+        
+        @InvocableVariable(label='Subscription ID' required=true)
+        public Id subscriptionId;
+        
+        @InvocableVariable(label='File Name' required=false)
+        public String fileName;
+    }
+}
